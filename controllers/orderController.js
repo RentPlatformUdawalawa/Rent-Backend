@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import Order from "../models/Order.js";
 import Bicycle from "../models/Bicycle.js";
 import User from "../models/User.js";
@@ -8,7 +9,8 @@ const PACKAGE_CATALOG = {
     bicyclenumber: "PKG-DAM-RIDE",
     rentalType: "dam_ride",
     durationHours: 4,
-    priceByPeople: { 1: 600, 2: 1200, 3: 1800 },
+    priceByPeople: { 1: 600 },
+    allowedPeople: [1],
   },
   "half-day": {
     name: "02. HALF DAY — Udawalawe Village Experience",
@@ -16,6 +18,7 @@ const PACKAGE_CATALOG = {
     rentalType: "half_day",
     durationHours: 6,
     priceByPeople: { 1: 10000, 2: 19000, 3: 27000 },
+    allowedPeople: [1, 2, 3],
   },
   "full-day": {
     name: "03. FULL DAY — Udawalawe Village Experience",
@@ -23,6 +26,7 @@ const PACKAGE_CATALOG = {
     rentalType: "full_day",
     durationHours: 11,
     priceByPeople: { 1: 12000, 2: 22000, 3: 30000 },
+    allowedPeople: [1, 2, 3],
   },
 };
 
@@ -113,8 +117,12 @@ export const createOrder = async (req, res) => {
       }
 
       const guests = Number(peopleCount);
-      if (!Number.isInteger(guests) || guests < 1 || guests > 20) {
-        return res.status(400).json({ error: "Please select a valid number of guests" });
+      if (!Number.isInteger(guests) || !pkg.allowedPeople.includes(guests)) {
+        return res.status(400).json({
+          error: `Please select a valid option: ${pkg.allowedPeople.join(", ")} ${
+            pkg.allowedPeople.length === 1 ? "bicycle" : "people"
+          }`,
+        });
       }
 
       const start = new Date(startTime);
@@ -126,9 +134,27 @@ export const createOrder = async (req, res) => {
         return res.status(400).json({ error: "Invalid tour end time" });
       }
 
-      const perExtraGuest = pkg.priceByPeople[1];
-      const totalCost =
-        pkg.priceByPeople[guests] ?? Math.round((pkg.priceByPeople[3] / 3) * guests || perExtraGuest * guests);
+      let assignedVehicleNumber = pkg.bicyclenumber;
+      if (bicyclenumber) {
+        const vehicle = await Bicycle.findOne({ bicyclenumber });
+        if (!vehicle) return res.status(404).json({ error: "Vehicle not found" });
+        if (!vehicle.isAvailable) {
+          return res.status(400).json({ error: "Vehicle is currently unavailable" });
+        }
+
+        const overlappingOrder = await Order.findOne({
+          bicyclenumber,
+          status: mongoose.trusted({ $in: ["pending", "active"] }),
+          startTime: mongoose.trusted({ $lt: end }),
+          endTime: mongoose.trusted({ $gt: start }),
+        });
+        if (overlappingOrder) {
+          return res.status(409).json({ error: "This vehicle is already reserved for the selected time window." });
+        }
+        assignedVehicleNumber = bicyclenumber;
+      }
+
+      const totalCost = pkg.priceByPeople[guests];
 
       if (!user.phone?.trim()) {
         user.phone = phoneNumber;
@@ -140,7 +166,7 @@ export const createOrder = async (req, res) => {
         name: user.name,
         phone: phoneNumber,
         bookingKind: "package",
-        bicyclenumber: pkg.bicyclenumber,
+        bicyclenumber: assignedVehicleNumber,
         packageId,
         packageName: pkg.name,
         peopleCount: guests,
@@ -174,9 +200,9 @@ export const createOrder = async (req, res) => {
 
     const overlappingOrder = await Order.findOne({
       bicyclenumber,
-      status: { $in: ["pending", "active"] },
-      startTime: { $lt: end },
-      endTime: { $gt: start },
+      status: mongoose.trusted({ $in: ["pending", "active"] }),
+      startTime: mongoose.trusted({ $lt: end }),
+      endTime: mongoose.trusted({ $gt: start }),
     });
     if (overlappingOrder) {
       return res.status(409).json({ error: "This vehicle is already reserved for the selected time window." });
@@ -237,11 +263,11 @@ export const updateOrder = async (req, res) => {
       }
 
       const overlappingOrder = await Order.findOne({
-        _id: { $ne: order._id },
+        _id: mongoose.trusted({ $ne: order._id }),
         bicyclenumber: order.bicyclenumber,
-        status: { $in: ["pending", "active"] },
-        startTime: { $lt: end },
-        endTime: { $gt: start },
+        status: mongoose.trusted({ $in: ["pending", "active"] }),
+        startTime: mongoose.trusted({ $lt: end }),
+        endTime: mongoose.trusted({ $gt: start }),
       });
       if (overlappingOrder) {
         return res.status(409).json({ error: "Updated time window overlaps another reservation" });
@@ -280,11 +306,12 @@ export const getBicycleAvailability = async (req, res) => {
     const now = new Date();
     const orders = await Order.find({
       bicyclenumber: req.params.bicyclenumber,
-      status: { $in: ["pending", "active"] },
-      endTime: { $gte: now },
+      status: mongoose.trusted({ $in: ["pending", "active"] }),
+      endTime: mongoose.trusted({ $gte: now }),
     }).select("startTime endTime status bicyclenumber");
     res.json(orders);
-  } catch {
+  } catch (error) {
+    console.error("Error fetching vehicle availability:", error);
     res.status(500).json({ error: "Failed to fetch availability" });
   }
 };
