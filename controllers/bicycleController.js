@@ -29,9 +29,17 @@ export const getAllBicycles = async (req, res) => {
 
 export const createBicycle = async (req, res) => {
   try {
-    const bicycle = await Bicycle.create(req.body);
+    const bicycle = await Bicycle.create({
+      ...req.body,
+      pricePerHour: Number(req.body.pricePerHour ?? 0),
+      pricePerDay: Number(req.body.pricePerDay ?? 0),
+      pricePerWeek: Number(req.body.pricePerWeek ?? 0),
+    });
     res.status(201).json(bicycle);
   } catch (err) {
+    if (err?.code === 11000) {
+      return res.status(400).json({ error: "This vehicle number already exists." });
+    }
     res.status(400).json({ error: err.message });
   }
 };
